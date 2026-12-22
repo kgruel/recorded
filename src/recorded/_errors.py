@@ -22,6 +22,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from . import _storage
+
 
 class RecordedError(Exception):
     """Root for library-raised errors."""
@@ -144,10 +146,14 @@ class IdempotencyError(RecordedError):
 
 
 class JoinedSiblingFailedError(IdempotencyError):
-    """Idempotency join found / waited on a sibling that terminated as failed.
+    """A keyed call or a `JobHandle` landed on a job recorded as failed.
 
-    Carries the joined sibling's identifying info plus its recorded error
-    payload so the caller can decide what to do (alert, retry, surface).
+    Failed doesn't mean "had no effect": the reply may have been lost, or
+    the reaper may have given up on a call that is still running. So the
+    function is not run again; `retry_failed=True` on the next call does that.
+
+    Carries the failed job's identifying info plus its recorded error
+    payload so the caller can decide what to do (check, alert, re-run).
     """
 
     def __init__(
@@ -162,11 +168,26 @@ class JoinedSiblingFailedError(IdempotencyError):
         self.key = key
         self.sibling_job_id = sibling_job_id
         self.sibling_error = sibling_error
-        msg = (sibling_error or {}).get("message", "<no message recorded>")
-        super().__init__(
-            f"Joined sibling job for (kind={kind!r}, key={key!r}) "
-            f"(job_id={sibling_job_id}) terminated as failed: {msg}"
+        error = sibling_error or {}
+        if error.get("type") == _storage.REAPED_TYPE:
+            what = (
+                "was still marked running past the reaper threshold, so it is recorded "
+                "as failed. Its process may have died or may still be running: the "
+                "outcome is unknown."
+            )
+        else:
+            detail = ": ".join(str(error[k]) for k in ("type", "message") if error.get(k))
+            what = (
+                f"is recorded as failed: {detail or '<no message recorded>'}. "
+                "It may have taken effect before it failed."
+            )
+        rerun = (
+            " It is not run again for this key unless you ask: check what it did, "
+            "then call with retry_failed=True."
+            if key
+            else ""
         )
+        super().__init__(f"Job {sibling_job_id} (kind={kind!r}, key={key!r}) {what}{rerun}")
 
 
 class JoinTimeoutError(IdempotencyError, TimeoutError):
@@ -226,9 +247,10 @@ class IdempotencyRaceError(IdempotencyError):
     """Lost the post-INSERT collision lookup race.
 
     Practically reachable only if the active row is gone by the time we
-    look it up — a narrow window where the prior holder failed and was
-    cleaned out between our INSERT-violation and our lookup. The caller's
-    safe response is to retry the call.
+    look it up — a narrow window where the prior holder's row was deleted,
+    or it failed and this call passed `retry_failed=True`, between our
+    INSERT-violation and our lookup. The caller's safe response is to retry
+    the call.
     """
 
     def __init__(self, *, kind: str, key: str | None) -> None:

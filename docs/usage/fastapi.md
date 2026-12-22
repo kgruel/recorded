@@ -74,13 +74,15 @@ In the endpoint:
 ```python
 @app.get("/users/{login}")
 async def get_user(login: str):
-    data = await fetch_github_user(login, key=f"profile-{login}")
+    data = await fetch_github_user(login, key=f"profile-{login}", retry_failed=True)
     return {"login": data["login"], "repos": data["public_repos"]}
 ```
 
 `key=f"profile-{login}"` turns the second hit for the same login into a
 cache hit — no network call, no rate limit consumed, returns the prior
-response from disk. See [idempotency](idempotency.md) for the full story.
+response from disk. `retry_failed=True` because a GET is safe to repeat:
+without it, one failed fetch would keep raising for that login. See
+[idempotency](idempotency.md) for the full story.
 
 ## Recording inbound requests with `capture_request`
 
@@ -145,7 +147,7 @@ async def fetch_github_user(login: str) -> dict:
 
 @app.get("/users/{login}", response_model=UserResponse)
 async def get_user(login: str) -> UserResponse:
-    data = await fetch_github_user(login, key=f"profile-{login}")
+    data = await fetch_github_user(login, key=f"profile-{login}", retry_failed=True)
     return UserResponse(login=data["login"], repos=data["public_repos"])
 ```
 
@@ -200,7 +202,8 @@ def build_report(spec): ...
 # Endpoint handlers (run in the FastAPI app process)
 @app.post("/reports")
 def create_report(spec: ReportSpec):
-    handle = build_report.submit(spec, key=f"daily-{spec.date}")
+    # Rebuilding a report is safe, so a failed build may run again.
+    handle = build_report.submit(spec, key=f"daily-{spec.date}", retry_failed=True)
     return {"job_id": handle.job_id, "status": "submitted"}
 
 @app.get("/reports/{job_id}")

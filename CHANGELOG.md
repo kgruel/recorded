@@ -4,6 +4,43 @@ Notable changes per release. Project follows [Semantic Versioning](https://semve
 
 ## [Unreleased]
 
+## [0.3.0] — unreleased
+
+A keyed call that failed is no longer run again unless the caller asks.
+
+### Changed (breaking)
+
+- **`retry_failed` now defaults to `False`** on every surface that takes
+  `key=`: bare sync and async calls, `.sync()`, `.async_run()` and
+  `.submit()`. After a failed call, the next call with the same key raises
+  `JoinedSiblingFailedError` with the prior error instead of running the
+  function again. `failed` can mean "outcome unknown": the reply was lost,
+  the process died, or the call outlived `reaper_threshold_s` and was still
+  running. Each of these could place the same order twice.
+- **`.submit()` on a failed key enqueues nothing.** It returns a handle over
+  the failed row, and `handle.wait()` raises.
+- **`JoinedSiblingFailedError`'s message** now gives the error type, says
+  when a reaped call's outcome is unknown, and names `retry_failed=True`.
+  Its attributes are unchanged.
+
+### Fixed
+
+- A caller that found the key free, then lost a race to a sibling that ran
+  and failed, ran the function again even with `retry_failed=False`. The
+  INSERT now refuses in that case, across threads and processes.
+
+### Upgrading
+
+- Calls that are safe to repeat (reads, pure computation, caches): pass
+  `retry_failed=True` to keep the old behaviour.
+- Calls with side effects: handle `JoinedSiblingFailedError`. Check whether
+  the first call took effect, then pass `retry_failed=True` to run it again.
+- Existing databases need no migration, but rows that failed before the
+  upgrade count: their keys raise from the first call. To list them:
+  `SELECT DISTINCT kind, key FROM jobs j WHERE status='failed' AND key IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM jobs a WHERE a.kind=j.kind AND a.key=j.key
+  AND a.status<>'failed')`.
+
 ## [0.2.0] — 2026-05-07
 
 Substrate discoverability and observability. No breaking changes; two

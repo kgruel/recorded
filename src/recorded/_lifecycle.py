@@ -42,8 +42,8 @@ def make_error_json(type_: str, message: str) -> str:
     every error writer (`_serialize_error`, `_serialize_recording_failure`,
     the leader's cancel marker, the unknown-kind marker, the reaper).
 
-    Consumers like `JoinedSiblingFailedError` read `.message` to format
-    their string; any other key is silently dropped.
+    `JoinedSiblingFailedError` reads both to format its message; any other
+    key is silently dropped.
     """
     return json.dumps({"type": type_, "message": message})
 

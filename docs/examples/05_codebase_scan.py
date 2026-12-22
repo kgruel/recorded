@@ -24,7 +24,8 @@ What's worth noticing:
     SQLite, sorts them in Python. The "result space" is durable.
   - Beat 3 demonstrates idempotency-as-incremental-recompute: pin the
     cache key to file content (`path:mtime`) and the sweep becomes a
-    differential update.
+    differential update. `retry_failed=True` because re-measuring a file
+    has no side effects.
 """
 
 import ast
@@ -61,7 +62,7 @@ def measure(path: str) -> FileMetrics:
 
 def sweep(root: pathlib.Path) -> None:
     for py in sorted(root.rglob("*.py")):
-        measure(str(py), key=f"{py}:{py.stat().st_mtime_ns}")
+        measure(str(py), key=f"{py}:{py.stat().st_mtime_ns}", retry_failed=True)
 
 
 def main() -> None:

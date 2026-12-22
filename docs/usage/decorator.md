@@ -156,7 +156,7 @@ Every wrapped call accepts two reserved kwargs:
 | kwarg | default | purpose |
 |---|---|---|
 | `key=` | `None` | idempotency key — see [idempotency](idempotency.md). Requires explicit `kind=` on the decorator. |
-| `retry_failed=` | `True` | when joining a prior failed row by `key=`, whether to retry (`True`) or surface the failure (`False`). |
+| `retry_failed=` | `False` | when the last call with this `key=` failed, whether to raise its error (`False`) or run the function again (`True`). Pass `True` only if a repeat is safe — see [idempotency](idempotency.md#retry_failed-semantics). |
 
 These are stripped before the wrapped function runs — your function never sees
 them in its `**kwargs`.

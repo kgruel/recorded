@@ -153,18 +153,23 @@ An idempotency-keyed call joined a sibling row that terminated as failed.
 
 Fires from:
 
-- Bare-call `key=` paths when joining a failed row (only with
-  `retry_failed=False`).
+- Bare-call `key=` paths when an earlier call with the key failed, or the
+  in-flight call being joined fails. The function is not run again.
 - `JobHandle.wait()` / `wait_sync()` when the awaited row terminated as
   failed.
-- `.submit(key=..., retry_failed=False)` where the latest active row is
-  failed — the returned handle's `.wait()` raises.
+- `.submit(key=...)` where the key's latest call failed: nothing is
+  enqueued, and the returned handle's `.wait()` raises.
+
+The failed call may still have taken effect, and a reaped one
+(`sibling_error["type"] == "orphaned"`) may still be running. To run the
+function again on purpose, pass `retry_failed=True`. See
+[idempotency](idempotency.md#retry_failed-semantics).
 
 Carries `kind`, `key`, `sibling_job_id`, `sibling_error`:
 
 ```python
 try:
-    place_order(req, key="order-42", retry_failed=False)
+    place_order(req, key="order-42")
 except recorded.JoinedSiblingFailedError as e:
     print(e.kind)             # "orders.place"
     print(e.key)              # "order-42"
@@ -191,8 +196,8 @@ can still complete and unblock other joiners.
 
 Rare. The `(kind, key)` row was active when we pre-checked, our `INSERT`
 raised `IntegrityError`, but by the time we re-looked-up the active row
-it was gone (the prior holder failed and was reaped between our INSERT
-and our lookup).
+it was gone (its row was deleted, or it failed and this call passed
+`retry_failed=True`).
 
 The library raises `IdempotencyRaceError` and tells the caller to retry.
 In practice you'll see this only under sustained contention with very
@@ -200,14 +205,15 @@ short-lived failures. Carries `kind` and `key`.
 
 ## What to catch where
 
-**For your own retry logic on a single idempotent call:**
+**For any idempotency outcome of a single call:**
 
 ```python
 try:
     reply = place_order(req, key=k)
 except recorded.IdempotencyError:
-    # All idempotency outcomes: failed sibling, timeout, race
-    log_and_retry()
+    # Failed sibling, timeout, race. Calling again with the same key is
+    # safe: it re-runs the function only with retry_failed=True.
+    log_and_check()
 ```
 
 **For "I made a mistake configuring the API":**
@@ -221,11 +227,11 @@ except recorded.UsageError:
     fix_my_code()
 ```
 
-**For surfacing a failed sibling specifically (e.g. `retry_failed=False`):**
+**For a failed sibling specifically:**
 
 ```python
 try:
-    reply = place_order(req, key=k, retry_failed=False)
+    reply = place_order(req, key=k)
 except recorded.JoinedSiblingFailedError as e:
     notify_team(e.sibling_error)
 ```

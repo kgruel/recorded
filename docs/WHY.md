@@ -211,11 +211,27 @@ the value is "this won't silently break across renames."
 
 ### `retry_failed=` and `JoinedSiblingFailedError`
 
-**Failed rows retry by default; `retry_failed=False` joins the
-failure rather than retrying.** When a join lands on a failed row
-(by `retry_failed=False`, or by `JobHandle.wait()` against a row
-that terminated as failed), the call raises
-`JoinedSiblingFailedError` carrying the prior `error_json`.
+**A failed row holds its key; `retry_failed=True` runs the function
+again.** When a call lands on a failed row (an earlier call with the
+same key, or `JobHandle.wait()` against a row that terminated as
+failed), it raises `JoinedSiblingFailedError` carrying the prior
+`error_json`.
+
+`failed` records that the library didn't see the call succeed, not that
+the call had no effect. A lost reply, a crashed process, a call slower
+than `reaper_threshold_s` and a response that couldn't be serialized all
+end up `failed`, and in each the order may have been placed. The library
+can't tell these from a harmless failure, so it doesn't guess: only the
+caller knows whether the function is safe to repeat.
+
+> **Reversed in 0.3.0.** Failed rows used to retry by default. That suits
+> a cache over reads and is wrong for side effects, and the two mistakes
+> don't cost the same: a read that needs `retry_failed=True` fails
+> loudly, while a repeated order is silent.
+
+The check is part of the INSERT, not only the lookup before it. The
+partial unique index doesn't cover failed rows, so a sibling that ran and
+failed between the two would otherwise be run again.
 
 Consistent with wrap-transparency: keyed-call surfaces never return
 a `Job` for failure paths. Either you get the response, or you raise.

@@ -135,12 +135,12 @@ async def test_idempotency_collision_on_pending_waits_for_terminal(default_recor
     assert a == b == {"who": "winner", "runs": 1}
 
 
-# --- failed: retry by default --------------------------------------------
+# --- failed + retry_failed=True: run again as a fresh row -----------------
 
 
 @pytest.mark.asyncio
-async def test_idempotency_with_failed_retries_by_default(default_recorder):
-    """Named test."""
+async def test_idempotency_retry_failed_true_runs_again_as_fresh_row(default_recorder):
+    """Named test. The default is covered in `test_keyed_failure_not_rerun.py`."""
     n = 0
 
     @recorder(kind="t.idem.retry")
@@ -153,8 +153,8 @@ async def test_idempotency_with_failed_retries_by_default(default_recorder):
 
     with pytest.raises(RuntimeError, match="first attempt"):
         await flaky(key="k")
-    # Default: retry on failure → new row is inserted, executes again.
-    out = await flaky(key="k")
+    # New row is inserted, executes again; the failed row stays as history.
+    out = await flaky(key="k", retry_failed=True)
     assert out == {"attempt": 2}
 
     rows = (

@@ -81,7 +81,7 @@ SELECT_BY_ID = f"SELECT {', '.join(COLUMNS)} FROM jobs WHERE id = ?"
 
 INSERT_PENDING = """
 INSERT INTO jobs (id, kind, key, status, submitted_at, request_json)
-VALUES (?, ?, ?, 'pending', ?, ?)
+SELECT ?, ?, ?, 'pending', ?, ?
 """
 
 # Bare-call path inserts directly as 'running' in one atomic write — the
@@ -91,7 +91,14 @@ VALUES (?, ?, ?, 'pending', ?, ?)
 # bare-call row.
 INSERT_RUNNING = """
 INSERT INTO jobs (id, kind, key, status, submitted_at, started_at, request_json)
-VALUES (?, ?, ?, 'running', ?, ?, ?)
+SELECT ?, ?, ?, 'running', ?, ?, ?
+"""
+
+# Appended to either INSERT unless the caller passed `retry_failed=True`.
+# Failed rows aren't in `idx_jobs_key_active`, so without this a sibling that
+# runs and fails between our pre-check and our INSERT would be run again.
+UNLESS_FAILED = """
+ WHERE NOT EXISTS (SELECT 1 FROM jobs WHERE kind=? AND key=? AND status='failed')
 """
 
 # Test-only: the leader's CLAIM_ONE handles `pending → running` atomically
@@ -128,18 +135,21 @@ RETURNING {", ".join(COLUMNS)}
 """
 
 # Reaper: any row still `running` whose `started_at` predates the threshold
-# is presumed orphaned by a dead process. Conditional UPDATE with RETURNING
-# id so callers can resolve subscribers waiting on those ids.
+# is presumed orphaned by a dead process. It may instead be a slow call that
+# is still running, so JoinedSiblingFailedError reports a REAPED_TYPE row as
+# "outcome unknown". Conditional UPDATE with RETURNING id so callers can
+# resolve subscribers waiting on those ids.
 #
 # Error JSON shape matches the {type, message} convention used by every
 # other error writer (_serialize_error, _serialize_recording_failure,
-# _CANCEL_ERROR_JSON). Consumers like JoinedSiblingFailedError read .message;
-# any other key is silently dropped.
-REAP_STUCK = """
+# _CANCEL_ERROR_JSON). JoinedSiblingFailedError reads both to format its
+# message; any other key is silently dropped.
+REAPED_TYPE = "orphaned"
+REAP_STUCK = f"""
 UPDATE jobs
    SET status='failed',
        completed_at=?,
-       error_json=json_object('type','orphaned','message','process_died_while_running')
+       error_json=json_object('type','{REAPED_TYPE}','message','process_died_while_running')
  WHERE status='running'
    AND started_at < ?
 RETURNING id

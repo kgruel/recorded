@@ -420,10 +420,14 @@ class Recorder:
         key: str | None,
         submitted_at: str,
         request_json: str | None,
+        retry_failed: bool = False,
     ) -> None:
-        self._execute(
+        self._insert_job(
             _storage.INSERT_PENDING,
             (job_id, kind, key, submitted_at, request_json),
+            kind,
+            key,
+            retry_failed,
         )
 
     def _insert_running(
@@ -434,6 +438,7 @@ class Recorder:
         submitted_at: str,
         started_at: str,
         request_json: str | None,
+        retry_failed: bool = False,
     ) -> None:
         """Bare-call insert: row enters as `running` in one write.
 
@@ -441,10 +446,27 @@ class Recorder:
         never occupies `pending`. The leader's `_claim_one` only matches
         `pending` rows, so it can't claim a bare-call row.
         """
-        self._execute(
+        self._insert_job(
             _storage.INSERT_RUNNING,
             (job_id, kind, key, submitted_at, started_at, request_json),
+            kind,
+            key,
+            retry_failed,
         )
+
+    def _insert_job(
+        self, sql: str, params: tuple, kind: str, key: str | None, retry_failed: bool
+    ) -> None:
+        """INSERT a row, or raise `sqlite3.IntegrityError` if the key is taken.
+
+        An active row always takes the key (partial unique index). A failed
+        row takes it too unless `retry_failed`. Both checks are part of the
+        one INSERT, so they hold across threads and processes.
+        """
+        if key is None or retry_failed:
+            self._execute(sql, params)
+        elif self._execute_count(sql + _storage.UNLESS_FAILED, (*params, kind, key)) == 0:
+            raise sqlite3.IntegrityError(f"failed row exists for (kind={kind!r}, key={key!r})")
 
     def _mark_completed(
         self,
@@ -628,7 +650,10 @@ class Recorder:
         job_id = _storage.new_id()
         now = _storage.now_iso()
         try:
-            self._insert_running(job_id, _storage.LEADER_KIND, host_pid, now, now, None)
+            # A reaped slot is a failed row under our own key; claim past it.
+            self._insert_running(
+                job_id, _storage.LEADER_KIND, host_pid, now, now, None, retry_failed=True
+            )
         except sqlite3.IntegrityError:
             # Stale heartbeat row from same host:pid (e.g. process restart
             # before reaper sweep). Hard-delete and retry — the prior row
@@ -640,7 +665,9 @@ class Recorder:
                     "AND status IN ('pending', 'running', 'completed')",
                     (_storage.LEADER_KIND, host_pid),
                 )
-            self._insert_running(job_id, _storage.LEADER_KIND, host_pid, now, now, None)
+            self._insert_running(
+                job_id, _storage.LEADER_KIND, host_pid, now, now, None, retry_failed=True
+            )
         return job_id
 
     def _touch_leader_heartbeat(self, leader_id: str) -> bool:

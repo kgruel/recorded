@@ -18,7 +18,8 @@ a logging tool you already have:
   every call site, with no shape change for callers.
 - **Idempotent by key.** Pass `key="..."` and the second call returns
   the recorded response without re-running the function. Same key in
-  another process joins the in-flight work.
+  another process joins the in-flight work. A call that failed isn't run
+  again unless you ask.
 - **Projected, not just logged.** Declare `data=Model` and that slot
   becomes a queryable index over the full payload — the wide response
   stays on disk faithfully; `data` is the slice you'll filter on.
@@ -94,8 +95,15 @@ place_order(req, key="order-42")    # returns the cached response — no broker 
 ```
 
 Works across processes via a partial unique index on `(kind, key)`.
-Failed jobs retry by default; `retry_failed=False` raises
-`JoinedSiblingFailedError` carrying the prior error payload instead.
+
+If the first call failed, the second raises `JoinedSiblingFailedError`
+with the prior error instead of calling the broker again: a lost reply or
+a crashed process may still have placed the order. Once you've checked,
+or if the call is safe to repeat, run it again on purpose:
+
+```python
+place_order(req, key="order-42", retry_failed=True)
+```
 
 > Deeper: [usage/idempotency.md](docs/usage/idempotency.md).
 
@@ -139,8 +147,8 @@ job = await handle.wait(timeout=60.0)       # from async code
 and executes the row. Without a leader running, `.submit()` raises
 `ConfigurationError` rather than silently degrading; misconfigured
 deployments fail loudly on the first submit. The reaper sweeps orphaned
-`running` rows on the next leader-process bootstrap, so a crashed leader
-doesn't leave idempotency keys held forever.
+`running` rows on the next leader-process bootstrap, so callers get an
+error to act on after a crash instead of waiting on a dead leader.
 `recorder.is_leader_running()` is the deployment health check.
 
 > Deeper: [usage/workers.md](docs/usage/workers.md).

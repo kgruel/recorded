@@ -32,6 +32,8 @@ What this example puts in front of you, in order:
   - `key=f"hn-item-{id}"` makes the next run free. HN items don't change
     once posted, so this is `key=` used as a real cache. Same primitive
     that prevents double-charging in a side-effecting integration.
+    `retry_failed=True` because a GET is safe to repeat: items that
+    failed last time are fetched again.
 
   - `attach()` lifts a few fields out of the response into the data slot
     under your preferred names — JSON-flat enough that aggregations
@@ -104,7 +106,10 @@ async def main():
 
     print(f">>> fetching {len(top_ids)} top stories (concurrently)...\n")
     await asyncio.gather(
-        *(fetch_item(item_id, key=f"hn-item-{item_id}") for item_id in top_ids)
+        *(
+            fetch_item(item_id, key=f"hn-item-{item_id}", retry_failed=True)
+            for item_id in top_ids
+        )
     )
 
     rows = [j for j in last(100, kind="hn.item.get") if j.data]

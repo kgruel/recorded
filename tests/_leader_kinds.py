@@ -20,6 +20,7 @@ the wrappers' entries — no module reload, no side effects.
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from dataclasses import dataclass
 
@@ -96,6 +97,36 @@ async def attach_error_demo(req):
     raise RuntimeError(req.get("raise_message", "leader boom"))
 
 
+def _run_order(req):
+    """One line in `req["log"]` per real execution, visible across processes.
+
+    The first execution takes effect and then goes wrong: it blocks until
+    `req["gate"]` exists if a gate is given, and loses its reply otherwise.
+    Later executions return at once, so an unwanted re-run shows up as a
+    count rather than as a hung test.
+    """
+    with open(req["log"], "a") as f:
+        f.write("sent\n")
+    with open(req["log"]) as f:
+        execution = len(f.readlines())
+    if execution == 1:
+        if "gate" not in req:
+            raise TimeoutError("reply lost")
+        while not os.path.exists(req["gate"]):
+            time.sleep(0.01)
+    return {"execution": execution}
+
+
+@recorder(kind="t.leader.order")
+def order(req):
+    return _run_order(req)
+
+
+@recorder(kind="t.leader.order_async")
+async def order_async(req):
+    return _run_order(req)
+
+
 # Functions registered by the @recorder decorations above. Ordered so
 # `_ensure_registered` is exhaustive even if a test introspects this list.
 ALL_KINDS = (
@@ -106,6 +137,8 @@ ALL_KINDS = (
     slow_echo,
     slow_echo_async,
     attach_error_demo,
+    order,
+    order_async,
 )
 
 

@@ -66,7 +66,8 @@ Stitches three U.S. Treasury Fiscal Data endpoints (debt-to-the-penny,
 average interest rates by security, FX rates per currency) into a single
 `FiscalSnapshot` Pydantic model. Three `@recorder` functions, one per
 endpoint, each with its own typed `data=` slot. `key=` is stamped with
-today's date — second run same day is a free cache hit. The synthesis
+today's date — second run same day is a free cache hit, and
+`retry_failed=True` lets it refetch whatever failed. The synthesis
 beat at the end runs `recorded.query(kind="treasury.*", since=TODAY)`
 and folds today's rows into the snapshot shape.
 

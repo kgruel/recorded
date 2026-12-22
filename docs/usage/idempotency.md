@@ -2,7 +2,9 @@
 
 Pass `key=` at the call site to make a call idempotent. If a job with the
 same `(kind, key)` is already pending, running, or completed, the second
-call **joins** the existing row rather than re-running the function.
+call **joins** the existing row rather than re-running the function. If it
+**failed**, the second call raises instead of running it again, unless you
+pass [`retry_failed=True`](#retry_failed-semantics).
 
 This is the feature you reach for when calling APIs that charge per request,
 make external state changes, or shouldn't double-fire on retries.
@@ -47,11 +49,13 @@ A keyed call follows this flow:
 1. **Pre-INSERT lookup**: is there an active row for `(kind, key)`?
    - `completed` → return its response immediately.
    - `pending`/`running` → fall through to wait.
-   - `failed` + `retry_failed=True` (default) → proceed to INSERT.
-   - `failed` + `retry_failed=False` → raise `JoinedSiblingFailedError`.
-2. **`INSERT`**: if it succeeds, we own this `(kind, key)` slot.
-3. **If `INSERT` raises `IntegrityError`**: we lost the race. Look up the
-   winning row and wait on it via the wait primitive.
+   - `failed` → raise `JoinedSiblingFailedError`.
+   - `failed` + `retry_failed=True` → proceed to INSERT.
+2. **`INSERT`**: if it succeeds, we own this `(kind, key)` slot. The same
+   statement refuses if a failed row appeared since step 1 (unless
+   `retry_failed=True`).
+3. **If `INSERT` is refused**: another caller took the key. Look up its row
+   and wait on it via the wait primitive, or raise if it already failed.
 
 In-process joins resolve via a `concurrent.futures.Future` registered under
 the recorder's notify lock — no polling. Cross-process joins fall back to a
@@ -94,37 +98,58 @@ def place_order(req): ...
 
 ## `retry_failed=` semantics
 
-When a prior call with the same `(kind, key)` already failed, the next call
-faces a choice: retry, or surface the prior failure?
+When a prior call with the same `(kind, key)` failed, the function is not
+run again unless you ask:
 
 ```python
-# default: retry_failed=True — retry by inserting a fresh row
+# default: raises JoinedSiblingFailedError with the prior error
 place_order(req, key="order-42")
 
-# opt out: surface the prior failure rather than retrying
-place_order(req, key="order-42", retry_failed=False)
+# run it again on purpose, as a fresh row; the failed row is kept
+place_order(req, key="order-42", retry_failed=True)
 ```
 
-With `retry_failed=False`, the call raises `JoinedSiblingFailedError`
-carrying the prior row's recorded error payload. The same exception is
-raised regardless of whether the failure happened in this process or a
-different one.
+The same exception is raised regardless of whether the failure happened in
+this process or a different one.
+
+**`failed` doesn't mean nothing happened.** All of these are recorded as
+`failed`, and in each the broker may have the order:
+
+- the reply was lost (`TimeoutError`, dropped connection);
+- the process died, and the [reaper](workers.md#the-reaper) swept the row;
+- the call ran longer than `reaper_threshold_s` (default 5 minutes) and was
+  swept while still running. If it finishes later, the caller that made it
+  gets its value, but the row stays `failed`;
+- the function returned, but its response couldn't be serialized.
+
+So check with the other side first (did order-42 arrive?), then pass
+`retry_failed=True`. If the function is safe to repeat (a read, a pure
+computation, or an API that takes its own idempotency key), pass it on
+every call and failures retry without ceremony.
 
 `retry_failed` does **not** affect joining a currently-pending or
-currently-running row — those always join. The flag only changes the
-behavior when the latest active row is `failed`.
+currently-running row — those always join, and if the joined call fails, its
+joiners raise. A completed row is never re-run either. The flag only matters
+when the key's latest call `failed`.
+
+With `.submit()`, a failed key returns a handle over the failed row and
+**enqueues nothing**; the error surfaces from `handle.wait()`. If you submit
+without waiting, check the row's status or pass `retry_failed=True`.
 
 ## `JoinedSiblingFailedError`
 
 ```python
 try:
-    reply = place_order(req, key="order-42", retry_failed=False)
+    reply = place_order(req, key="order-42")
 except recorded.JoinedSiblingFailedError as e:
     print(e.kind)             # "orders.place"
     print(e.key)              # "order-42"
     print(e.sibling_job_id)   # full job id of the failed row
     print(e.sibling_error)    # raw dict from error_json
 ```
+
+A row swept by the reaper has `sibling_error["type"] == "orphaned"`, and
+the message says its outcome is unknown.
 
 `sibling_error` is always the raw decoded `error_json` dict, regardless of
 whether `error=Model` was registered for the kind. This is so callers
@@ -135,7 +160,7 @@ read API:
 
 ```python
 try:
-    place_order(req, key="order-42", retry_failed=False)
+    place_order(req, key="order-42")
 except recorded.JoinedSiblingFailedError as e:
     sibling = recorded.get(e.sibling_job_id)
     typed_error = sibling.error  # rehydrated to error= model if registered
@@ -152,7 +177,8 @@ This applies uniformly:
 - bare `place_order(req, key="...")` — returns response or raises.
 - `place_order.submit(req, key="...")` returning a `JobHandle`, then
   `handle.wait()` — returns `Job` (success) or raises.
-- `retry_failed=False` joining a prior failed row — raises.
+- any of these against a key whose prior call failed — raises, unless
+  `retry_failed=True`.
 
 To inspect prior failed rows, use the read API. `last()` doesn't filter by
 `key`, so use `list()`:
@@ -191,8 +217,9 @@ Practically rare. Reachable only if:
 
 1. We pre-checked: no active row.
 2. We tried to `INSERT`: `IntegrityError` (someone else got there first).
-3. We re-checked for the active row: it's gone (the holder failed and
-   was reaped or cleaned up between steps 2 and 3).
+3. We re-checked for the holder: it's gone. Either its row was deleted, or
+   it failed and this call passed `retry_failed=True`. (Without that, a
+   failed holder raises `JoinedSiblingFailedError`.)
 
 The library raises `IdempotencyRaceError` and tells the caller to retry. In
 practice, you'll see this only under sustained contention with very short-

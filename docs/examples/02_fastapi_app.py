@@ -51,7 +51,8 @@ What's interesting about this example:
     no rate limit consumed, returns the recorded response from disk.
     This is `key=` used as a cache (legitimate idempotency) — same
     primitive that protects against double-charging in a side-effecting
-    integration.
+    integration. `retry_failed=True` because a GET is safe to repeat; for
+    a charge, leave it off so a failed call isn't sent twice.
 
   - The endpoint's response model (`UserResponse`) is independent of
     the recorder's slots. The recorder captures what hit the wire;
@@ -116,7 +117,7 @@ app = FastAPI(title="recorded-fastapi-example")
 async def get_user(login: str) -> UserResponse:
     """Fetch a GitHub user. Cached per-login via the recorded log."""
     try:
-        data = await fetch_github_user(login, key=f"profile-{login}")
+        data = await fetch_github_user(login, key=f"profile-{login}", retry_failed=True)
     except httpx.HTTPStatusError as e:
         if e.response.status_code == 404:
             raise HTTPException(404, f"GitHub user {login} not found") from e

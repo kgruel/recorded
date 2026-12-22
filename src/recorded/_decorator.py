@@ -148,7 +148,7 @@ def _build_async_wrapper(
     async def async_wrapper(
         *args: Any,
         key: str | None = None,
-        retry_failed: bool = True,
+        retry_failed: bool = False,
         **kwargs: Any,
     ) -> Any:
         _validate_call_args(entry, key, args, kwargs)
@@ -174,6 +174,7 @@ def _build_async_wrapper(
                 now,
                 now,
                 request_json,
+                retry_failed,
             )
         except sqlite3.IntegrityError:
             # Lost the race against another caller after our pre-check;
@@ -197,7 +198,7 @@ def _build_sync_wrapper(
     def sync_wrapper(
         *args: Any,
         key: str | None = None,
-        retry_failed: bool = True,
+        retry_failed: bool = False,
         **kwargs: Any,
     ) -> Any:
         _validate_call_args(entry, key, args, kwargs)
@@ -215,7 +216,9 @@ def _build_sync_wrapper(
         now = _storage.now_iso()
 
         try:
-            recorder_inst._insert_running(job_id, entry.kind, key, now, now, request_json)
+            recorder_inst._insert_running(
+                job_id, entry.kind, key, now, now, request_json, retry_failed
+            )
         except sqlite3.IntegrityError:
             return _wait_for_join(recorder_inst, entry, key, retry_failed)
 
@@ -280,14 +283,14 @@ def _attach_call_modes(
         wrapper.sync = _sync
         wrapper.async_run = _async_run
 
-    # `.submit(req, key=None, retry_failed=True)` — INSERT pending and return
+    # `.submit(req, key=None, retry_failed=False)` — INSERT pending and return
     # a JobHandle. The leader process (`python -m recorded run`) claims and
     # executes the row; .submit() raises ConfigurationError if no leader
     # heartbeat is fresh.
     def _submit(
         *args: Any,
         key: str | None = None,
-        retry_failed: bool = True,
+        retry_failed: bool = False,
         **kwargs: Any,
     ) -> Any:
         from ._handle import JobHandle
@@ -318,9 +321,11 @@ def _attach_call_modes(
         request_json = _serialize_request(entry, captured_request)
         job_id = _storage.new_id()
         try:
-            recorder_inst._insert_pending(job_id, entry.kind, key, _storage.now_iso(), request_json)
+            recorder_inst._insert_pending(
+                job_id, entry.kind, key, _storage.now_iso(), request_json, retry_failed
+            )
         except sqlite3.IntegrityError:
-            # Another caller beat us into the active slot. Recover by
+            # Another caller took the key after our pre-check. Recover by
             # joining the row that exists now.
             existing = _try_join_handle(recorder_inst, entry, key, retry_failed)
             if existing is None:
@@ -365,9 +370,10 @@ def _try_join_existing(
 ) -> Any:
     """Pre-insert collision check (sync path).
 
-    Returns `_NO_JOIN` to mean "no existing row, proceed with INSERT".
+    Returns `_NO_JOIN` to mean "nothing holds the key, proceed with INSERT".
     Otherwise returns the joined caller's response, or raises
-    `JoinedSiblingFailedError` if the joined sibling terminated as failed
+    `JoinedSiblingFailedError` if the joined sibling terminated as failed,
+    now or (unless `retry_failed`) on an earlier call
     (per the wrap-transparency principle: keyed calls always either return
     a response or raise; never return a `Job` for failure paths).
     """
@@ -391,7 +397,7 @@ def _wait_for_join(
     key: str | None,
     retry_failed: bool,
 ) -> Any:
-    """Reached after our INSERT lost the partial-unique-index race (sync)."""
+    """Reached when another caller took the key after our pre-check (sync)."""
     assert key is not None
     found = recorder_inst._lookup_active_by_kind_key(entry.kind, key)
     if found is None:
@@ -547,13 +553,13 @@ def _try_join_handle(
     retry_failed: bool,
 ) -> Any:
     """For `.submit(key=...)`: return a `JobHandle` over the existing
-    active row, or `None` if no active row exists and the caller should
+    row holding the key, or `None` if nothing does and the caller should
     INSERT fresh.
 
     Mirrors `_try_join_existing` shape but returns a `JobHandle` instead
     of awaiting terminal — the caller wants a handle, not a response.
-    Failed-row + `retry_failed=False`: returns a handle whose `.wait()`
-    will raise `JoinedSiblingFailedError` (per wrap-transparency).
+    Failed row, unless `retry_failed`: returns a handle over it whose
+    `.wait()` will raise `JoinedSiblingFailedError` (per wrap-transparency).
     """
     from ._handle import JobHandle
 

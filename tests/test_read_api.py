@@ -372,7 +372,7 @@ async def test_recorded_query_filters_by_idempotency_key(default_recorder):
     with pytest.raises(RuntimeError):
         await flaky(1, key="kk")
     with pytest.raises(RuntimeError):
-        await flaky(2, key="kk")
+        await flaky(2, key="kk", retry_failed=True)
     await fn(3, key="kk")
     await fn(4, key="other")
     await fn(5)  # no key

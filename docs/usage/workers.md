@@ -70,7 +70,9 @@ native call shape).
 
 If the call site collides with an active key, `.submit()` returns a `JobHandle`
 over the existing row instead of inserting a new one — same idempotency
-semantics as a bare-call keyed join.
+semantics as a bare-call keyed join. That includes a key whose last call
+failed: nothing is enqueued and `handle.wait()` raises, unless you pass
+`retry_failed=True` (see [idempotency](idempotency.md#retry_failed-semantics)).
 
 ### Loud failure: no leader
 
@@ -187,7 +189,8 @@ long-running job whose `started_at` predates `reaper_threshold_s` is
 indistinguishable from a true orphan via this signal. If your jobs may
 legitimately exceed the default, set `reaper_threshold_s` higher than
 your max expected duration; otherwise the reaper may flip in-flight
-long jobs to `failed` on the next leader bootstrap.
+long jobs to `failed` on the next leader bootstrap, and their result is
+dropped when they finish.
 
 The reserved `_recorded.leader` row tracks the *leader process's* own
 liveness — its `started_at` is refreshed every `leader_heartbeat_s`
@@ -242,8 +245,11 @@ stuck rows.
 
 Why it exists: if a leader process crashes mid-run, its `running` row is
 orphaned. Without the reaper, the partial unique index treats it as still
-holding the `(kind, key)` slot — new keyed calls would join it forever.
-The reaper flips it to `failed` on the next startup, releasing the slot.
+holding the `(kind, key)` slot — every new keyed call would join it and
+time out. The reaper flips it to `failed` on the next startup, so those
+calls get a `JoinedSiblingFailedError` saying the outcome is unknown. They
+don't run the function again unless they pass `retry_failed=True`: the
+dead (or merely slow) call may already have taken effect.
 Dead leader heartbeat rows get cleaned up the same way.
 
 The reaper is multi-process safe. The conditional `WHERE status='running'`

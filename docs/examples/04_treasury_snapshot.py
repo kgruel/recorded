@@ -89,9 +89,15 @@ async def fetch_fx(country_currency: str) -> dict:
 
 async def main() -> None:
     await asyncio.gather(
-        fetch_debt(key=f"treasury-debt-{TODAY}"),
-        *(fetch_rate(s, key=f"treasury-rate-{s}-{TODAY}") for s in SECURITIES),
-        *(fetch_fx(c, key=f"treasury-fx-{c}-{TODAY}") for c in CURRENCIES),
+        fetch_debt(key=f"treasury-debt-{TODAY}", retry_failed=True),
+        *(
+            fetch_rate(s, key=f"treasury-rate-{s}-{TODAY}", retry_failed=True)
+            for s in SECURITIES
+        ),
+        *(
+            fetch_fx(c, key=f"treasury-fx-{c}-{TODAY}", retry_failed=True)
+            for c in CURRENCIES
+        ),
     )
 
     jobs = list(query(kind="treasury.*", since=TODAY, limit=20))

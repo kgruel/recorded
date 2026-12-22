@@ -242,12 +242,16 @@ The unique index does the work. Flow (sync wrapper, similar in async):
 
 1. **Pre-INSERT lookup**: `_lookup_active_by_kind_key(kind, key)`. If
    found `completed`, return its response. If found `pending`/`running`,
-   fall through to wait. If found `failed` and `retry_failed=True`
-   (default), proceed to INSERT.
-2. **`INSERT pending`**: if it succeeds, we own this `(kind, key)` slot.
-   Proceed.
-3. **`INSERT pending` raises `IntegrityError`**: lost the race. Look up
-   the winning row and wait on it via the wait primitive.
+   fall through to wait. If found `failed`, raise
+   `JoinedSiblingFailedError`, or proceed to INSERT with
+   `retry_failed=True`.
+2. **`INSERT`**: if it succeeds, we own this `(kind, key)` slot.
+   Proceed. Without `retry_failed=True` the statement also carries
+   `WHERE NOT EXISTS (... status='failed')`, because the index doesn't
+   cover failed rows.
+3. **`INSERT` raises `IntegrityError`**: another caller took the key
+   since step 1. Look up its row, then wait on it via the wait
+   primitive, or raise if it already failed.
 
 After waiting, `_resolve_terminal(...)`:
 
@@ -262,9 +266,10 @@ failure. Either you get the response, or an exception. To inspect prior
 failed rows, use the read API
 (`recorded.last(kind=..., key=..., status="failed")`).
 
-`retry_failed=False` extends this — it joins a prior `failed` row and
-raises `JoinedSiblingFailedError` rather than retrying. The same
-wrap-transparency rule.
+The same rule covers a row that had already failed before the call: it
+raises `JoinedSiblingFailedError` rather than running the function again.
+`retry_failed=True` is the only way to re-run. Why:
+[WHY.md](WHY.md#retry_failed-and-joinedsiblingfailederror).
 
 ## ContextVar plumbing
 
@@ -308,7 +313,7 @@ construction):
 ```sql
 UPDATE jobs SET status='failed',
                 completed_at=?,
-                error_json='{"type":"ReapedAfterCrash",...}'
+                error_json='{"type":"orphaned",...}'
  WHERE status='running' AND started_at < ?  -- now - threshold
 RETURNING id;
 ```
@@ -329,7 +334,8 @@ semantic; design accordingly if you need tighter recovery.
 Late completion against a reaped row: the original writer's
 `UPDATE ... WHERE status='running'` no longer matches (status is now
 `failed`). `cursor.rowcount == 0` → no `_resolve()` fires → the reaper's
-mark stands.
+mark stands. So a reaped row's outcome is unknown, and the error raised
+for its key says so.
 
 ## The read side
 
