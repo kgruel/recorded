@@ -4,7 +4,7 @@ Notable changes per release. Project follows [Semantic Versioning](https://semve
 
 ## [Unreleased]
 
-## [0.3.0] — unreleased
+## [0.3.0] — 2026-12-22
 
 A keyed call that failed is no longer run again unless the caller asks.
 
@@ -17,8 +17,9 @@ A keyed call that failed is no longer run again unless the caller asks.
   function again. `failed` can mean "outcome unknown": the reply was lost,
   the process died, or the call outlived `reaper_threshold_s` and was still
   running. Each of these could place the same order twice.
-- **`.submit()` on a failed key enqueues nothing.** It returns a handle over
-  the failed row, and `handle.wait()` raises.
+- **`.submit()` on a failed key raises `JoinedSiblingFailedError`** and
+  enqueues nothing. With `retry_failed=False` it used to return a handle over
+  the failed row, so a caller that never waited wasn't told.
 - **`JoinedSiblingFailedError`'s message** now gives the error type, says
   when a reaped call's outcome is unknown, and names `retry_failed=True`.
   Its attributes are unchanged.
