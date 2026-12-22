@@ -69,33 +69,30 @@ async def test_submit_idempotency_collision_returns_handle_to_existing_active_ro
 
 
 @pytest.mark.asyncio
-async def test_submit_idempotency_collision_with_retry_failed_false_raises_on_wait(
-    leader_recorder,
-):
-    """Named test: failed row + `retry_failed=False` + `submit().wait()`
-    → raises `JoinedSiblingFailedError` (per wrap-transparency: keyed
-    calls never return a `Job` for failure paths)."""
+async def test_submit_on_a_failed_key_raises_and_enqueues_nothing(leader_recorder):
+    """The caller hears about it from `.submit()` itself: one that never
+    waits on the handle would otherwise take the job for queued."""
     # First submission fails. `.wait()` always raises on failure (per
     # wrap-transparency); the wrapped function's exception is captured in
     # `sibling_error`, not re-raised verbatim from the handle.
+    first_error = {"type": "RuntimeError", "message": "intentional failure: 'first'"}
     h1 = _leader_kinds.fails.submit("first", key="kk-no-retry")
     with pytest.raises(JoinedSiblingFailedError) as excinfo_first:
         await h1.wait(timeout=5.0)
-    assert excinfo_first.value.sibling_error == {
-        "type": "RuntimeError",
-        "message": "intentional failure: 'first'",
-    }
+    assert excinfo_first.value.sibling_error == first_error
 
-    # Second submission with retry_failed=False resolves to the prior
-    # failed row's handle. wait() raises rather than returning the Job.
-    h2 = _leader_kinds.fails.submit("second", key="kk-no-retry", retry_failed=False)
-    assert isinstance(h2, JobHandle)
     with pytest.raises(JoinedSiblingFailedError) as excinfo:
-        await h2.wait(timeout=5.0)
-    assert excinfo.value.sibling_error == {
-        "type": "RuntimeError",
-        "message": "intentional failure: 'first'",
-    }
+        _leader_kinds.fails.submit("second", key="kk-no-retry")
+    assert excinfo.value.sibling_job_id == h1.job_id
+    assert excinfo.value.sibling_error == first_error
+    rows = leader_recorder._fetchall(
+        "SELECT id FROM jobs WHERE kind=? AND key=?", ("t.leader.fails", "kk-no-retry")
+    )
+    assert [row[0] for row in rows] == [h1.job_id]
+
+    # Asking for the re-run enqueues a new job.
+    h2 = _leader_kinds.fails.submit("third", key="kk-no-retry", retry_failed=True)
+    assert h2.job_id != h1.job_id
 
 
 @pytest.mark.asyncio

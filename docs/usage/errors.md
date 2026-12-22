@@ -157,8 +157,8 @@ Fires from:
   in-flight call being joined fails. The function is not run again.
 - `JobHandle.wait()` / `wait_sync()` when the awaited row terminated as
   failed.
-- `.submit(key=...)` where the key's latest call failed: nothing is
-  enqueued, and the returned handle's `.wait()` raises.
+- `.submit(key=...)` itself, when the key's latest call failed. Nothing is
+  enqueued.
 
 The failed call may still have taken effect, and a reaped one
 (`sibling_error["type"] == "orphaned"`) may still be running. To run the

@@ -132,9 +132,9 @@ currently-running row — those always join, and if the joined call fails, its
 joiners raise. A completed row is never re-run either. The flag only matters
 when the key's latest call `failed`.
 
-With `.submit()`, a failed key returns a handle over the failed row and
-**enqueues nothing**; the error surfaces from `handle.wait()`. If you submit
-without waiting, check the row's status or pass `retry_failed=True`.
+`.submit()` on a failed key raises too, and **enqueues nothing**. A job that
+fails after `.submit()` has returned is only reported by `handle.wait()`, so
+if you never wait, check the row's status.
 
 ## `JoinedSiblingFailedError`
 

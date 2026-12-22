@@ -558,8 +558,9 @@ def _try_join_handle(
 
     Mirrors `_try_join_existing` shape but returns a `JobHandle` instead
     of awaiting terminal — the caller wants a handle, not a response.
-    Failed row, unless `retry_failed`: returns a handle over it whose
-    `.wait()` will raise `JoinedSiblingFailedError` (per wrap-transparency).
+    Failed row, unless `retry_failed`: raises `JoinedSiblingFailedError`
+    here rather than from `.wait()`, because a caller that never waits
+    would take the job for queued.
     """
     from ._handle import JobHandle
 
@@ -572,7 +573,7 @@ def _try_join_handle(
     if not retry_failed:
         failed_id = recorder_inst._lookup_latest_failed(entry.kind, key)
         if failed_id is not None:
-            return JobHandle(failed_id, recorder_inst, entry.kind)
+            _raise_for_failed_sibling(recorder_inst, failed_id, entry, key)
     return None
 
 
